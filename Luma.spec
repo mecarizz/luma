@@ -10,6 +10,7 @@ a = Analysis(
     datas=[
         (str(project_root / "release_defaults" / "products.json"), "."),
         (str(project_root / "release_defaults" / "outsourced_products.txt"), "."),
+        (str(project_root / "label_verification" / "web"), "label_verification/web"),
     ],
     hiddenimports=[
         "trendyol_labels",
@@ -18,6 +19,7 @@ a = Analysis(
         "app_controller",
         "ui_dashboard",
         "ui_orders",
+        "ui_label_verification",
         "ui_sellers",
         "ui_catalog",
         "ui_reports",
@@ -30,6 +32,8 @@ a = Analysis(
         "core.config",
         "core.i18n",
         "core.label_sequence",
+        "core.label_verification",
+        "core.label_verification_certificates",
         "core.logger",
         "core.manual_orders",
         "core.paths",
@@ -54,6 +58,7 @@ a = Analysis(
         "reportlab.graphics.barcode.usps4s",
         "reportlab.graphics.barcode.widgets",
         "reportlab.pdfbase.ttfonts",
+        "qrcode.image.svg",
     ],
     hookspath=[],
     hooksconfig={},

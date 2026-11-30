@@ -210,6 +210,7 @@ class _FetchOrdersWorker(QThread):
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         all_statuses: bool = False,
+        statuses_override: Optional[Iterable[str]] = None,
     ):
         super().__init__()
         self.profiles = list(profiles)
@@ -218,6 +219,9 @@ class _FetchOrdersWorker(QThread):
         self.start_date = start_date
         self.end_date = end_date
         self.all_statuses = all_statuses
+        self.statuses_override = (
+            list(statuses_override) if statuses_override is not None else None
+        )
 
     def run(self) -> None:
         packages: List[Dict[str, Any]] = []
@@ -246,7 +250,9 @@ class _FetchOrdersWorker(QThread):
                     if self.lookback_days is not None
                     else profile.lookback_hours / 24
                 )
-                statuses = None if self.all_statuses else profile.statuses
+                statuses = self.statuses_override
+                if statuses is None:
+                    statuses = None if self.all_statuses else profile.statuses
                 status_text = "all" if statuses is None else ",".join(statuses)
                 range_text = (
                     f"{self.start_date.isoformat()} to {self.end_date.isoformat()}"
@@ -393,6 +399,7 @@ class OrdersTab(QWidget):
         self._profiles: List[SellerProfile] = []
         self._packages: List[Dict[str, Any]] = []
         self._worker: Optional[QThread] = None
+        self._verification_dialog = None
         self.language = "en"
         self._status_template = "Fetch orders to choose packages for label printing."
         self._status_values: Dict[str, Any] = {}
@@ -425,6 +432,10 @@ class OrdersTab(QWidget):
         self.fetch_button.setObjectName("primaryButton")
         self.fetch_button.setCursor(Qt.PointingHandCursor)
 
+        self.verify_labels_button = QPushButton("Verify Printed Labels")
+        self.verify_labels_button.setObjectName("ghostButton")
+        self.verify_labels_button.setCursor(Qt.PointingHandCursor)
+
         self.search_input = SearchInput(placeholder="Filter by order no, package ID, customer...", debounce_ms=150)
         self.search_input.debounced_text_changed.connect(self._apply_filter)
 
@@ -441,6 +452,7 @@ class OrdersTab(QWidget):
         controls_layout.addWidget(self.seller_label)
         controls_layout.addWidget(self.seller_combo)
         controls_layout.addWidget(self.fetch_button)
+        controls_layout.addWidget(self.verify_labels_button)
         controls_layout.addSpacing(10)
         controls_layout.addWidget(self.search_input, 1)
         controls_layout.addWidget(self.btn_select_all)
@@ -535,6 +547,7 @@ class OrdersTab(QWidget):
 
         # Signals
         self.fetch_button.clicked.connect(self.fetch_orders)
+        self.verify_labels_button.clicked.connect(self.open_label_verification)
         self.print_tex_button.clicked.connect(lambda: self.print_selected("TEX"))
         self.print_dhl_button.clicked.connect(lambda: self.print_selected("DHLECOMMP"))
         self.custom_cargo_button.clicked.connect(self.print_custom_selection)
@@ -559,6 +572,7 @@ class OrdersTab(QWidget):
             self.seller_combo.setCurrentIndex(index)
 
         self.fetch_button.setText(tr("Fetch Orders", language))
+        self.verify_labels_button.setText(tr("Verify Printed Labels", language))
         self.seller_label.setText(tr("Seller:", language))
         self.lookback_days_label.setText(tr("Look back (days):", language))
         self.max_orders_label.setText(tr("Maximum orders:", language))
@@ -604,6 +618,8 @@ class OrdersTab(QWidget):
             self.custom_cargo_combo.setCurrentIndex(cargo_index)
         self.custom_cargo_button.setText(tr("Print as selected cargo", language))
         self._update_enabled()
+        if self._verification_dialog is not None:
+            self._verification_dialog.set_language(language)
 
     def _set_status(self, template: str, **values: Any) -> None:
         self._status_template = template
@@ -632,10 +648,32 @@ class OrdersTab(QWidget):
             return list(self._profiles)
         return [profile for profile in self._profiles if profile.seller_id == seller_id]
 
+    def open_label_verification(self) -> None:
+        if self._verification_dialog is not None:
+            self._verification_dialog.show()
+            self._verification_dialog.raise_()
+            self._verification_dialog.activateWindow()
+            return
+        from ui_label_verification import LabelVerificationDialog
+
+        dialog = LabelVerificationDialog(
+            self._selected_profiles(),
+            self.language,
+            self,
+        )
+        dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+        dialog.destroyed.connect(self._clear_label_verification_dialog)
+        self._verification_dialog = dialog
+        dialog.show()
+
+    def _clear_label_verification_dialog(self) -> None:
+        self._verification_dialog = None
+
     def _update_enabled(self, *_args) -> None:
         busy = self._worker is not None
         has_profiles = bool(self._profiles)
         self.fetch_button.setEnabled(not busy and has_profiles)
+        self.verify_labels_button.setEnabled(not busy and has_profiles)
         selected_packages = self._selected_packages()
         has_selection = bool(selected_packages)
         self.print_tex_button.setEnabled(not busy and has_selection)

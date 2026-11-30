@@ -57,6 +57,21 @@ class TestOrderFetchOptions(unittest.TestCase):
         self.assertEqual(fetch.call_args.kwargs["start_date"], start)
         self.assertEqual(fetch.call_args.kwargs["end_date"], end)
 
+    def test_verification_fetch_can_override_profile_statuses(self):
+        profile = self._profile("123456")
+        profile.statuses = ["Invoiced"]
+        worker = _FetchOrdersWorker(
+            [profile],
+            start_date=datetime(2026, 11, 1),
+            end_date=datetime(2026, 11, 2),
+            statuses_override=["Created", "Picking"],
+        )
+
+        with patch("trendyol_labels.fetch_packages", return_value=[]) as fetch:
+            worker.run()
+
+        self.assertEqual(fetch.call_args.args[0], ["Created", "Picking"])
+
     def test_fetch_stops_pagination_at_max_order_count(self):
         seller = {"id": "123456", "key": "key", "secret": "secret", "name": "Test"}
         page = {

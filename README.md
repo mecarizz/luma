@@ -42,6 +42,25 @@ or a carrier from the custom selection. Luma switches the selected packages in
 Trendyol and refreshes them before printing so the labels use the new carrier's
 tracking barcodes. The automatic watcher pauses during these manual operations.
 
+To verify that labels were physically printed, open **Verify Printed Labels**
+from **Orders & Labels**. Choose today's packages or an inclusive custom date
+range, fetch the packages, and deselect any you do not want to check. Luma writes
+the selected reference list and scan results as JSON under
+`data\label_verification` (or `%LOCALAPPDATA%\Luma\data\label_verification` in
+the packaged app), then starts a temporary local-network server. Use the
+**Phone setup** QR code to download and trust Luma's local certificate on each
+phone; camera access requires this trusted HTTPS step. Then scan the separate
+**Secure scanner** QR code and allow camera access. The mobile page accepts
+multiple phones and reports verified, pending, duplicate, and unexpected scans
+back to Luma. Stop the server or close the verification window when finished.
+Verification fetches use the Trendyol `Created` and `Picking` statuses regardless
+of each seller profile's polling-status setting. Results include the Trendyol
+store ID and customer name when the API returns them.
+
+Luma's generated shipping-label barcode contains the carrier tracking number;
+the verification list uses that value and also accepts an unambiguous order or
+package ID as a fallback.
+
 Use **Bookkeeping** to fetch orders for an inclusive date range and see one
 compact row per purchased product, with the customer's name, district/city,
 product, and price. Longer ranges are split into Trendyol's supported request

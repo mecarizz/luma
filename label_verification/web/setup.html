@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Connect phone to Luma</title>
+  <style>
+    body { margin: 0; padding: 1rem; background: #0b1120; color: #f8fafc; font: 16px/1.5 system-ui,sans-serif; }
+    main { max-width: 760px; margin: 0 auto; }
+    section { background: #151f32; border: 1px solid #29364c; border-radius: 12px; padding: 1rem; margin: 1rem 0; }
+    a { color: #93c5fd; overflow-wrap: anywhere; }
+    h1 { font-size: 1.4rem; }
+    li { margin: .55rem 0; }
+    .button { display: inline-block; padding: .7rem 1rem; border-radius: 8px; background: #2563eb; color: white; text-decoration: none; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Connect this phone to Luma</h1>
+    <section>
+      <h2>1. Install Luma's local certificate</h2>
+      <p>Mobile browsers require a trusted HTTPS connection before they allow camera access. Download this certificate and trust it on this phone.</p>
+      <p><a class="button" href="__CA_URL__" download="Luma-Label-Verification-CA.crt">Download certificate</a></p>
+      <p><strong>iPhone/iPad:</strong> Open the downloaded profile in Settings and install it. Then open <em>Settings → General → About → Certificate Trust Settings</em> and enable full trust for “Luma Label Verification CA”.</p>
+      <p><strong>Android:</strong> In Settings, open <em>Security → Encryption &amp; credentials → Install a certificate → CA certificate</em>, then select the downloaded file. Menu names vary by Android version.</p>
+    </section>
+    <section>
+      <h2>2. Open the scanner</h2>
+      <p>After trusting the certificate, return to Luma and scan the separate secure scanner QR code. Allow camera access when prompted.</p>
+      <p>Keep this phone on the same local Wi-Fi network as the Luma computer.</p>
+    </section>
+  </main>
+</body>
+</html>

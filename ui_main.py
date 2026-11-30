@@ -732,6 +732,26 @@ class LumaMainWindow(QMainWindow):
             )
             event.ignore()
             return
+        verification_dialog = getattr(
+            self.tab_orders, "_verification_dialog", None
+        )
+        if verification_dialog is not None:
+            if verification_dialog.fetch_in_progress:
+                QMessageBox.information(
+                    self,
+                    tr("Order fetch in progress", self.language),
+                    tr(
+                        "Wait for the order fetch to finish before closing this window.",
+                        self.language,
+                    ),
+                )
+                event.ignore()
+                return
+            if verification_dialog.server_running:
+                verification_dialog.stop_server()
+                if verification_dialog.server_running:
+                    event.ignore()
+                    return
         if self.controller is not None:
             self.controller.stop_all_workers()
         event.accept()
