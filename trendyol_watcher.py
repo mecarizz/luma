@@ -52,6 +52,15 @@ from core.config import (
 )
 from core.logger import log, setup_logger
 from core.label_sequence import reserve_print_numbers
+from core.order_state import (
+    add_event,
+    load_state as load_order_state,
+    package_identity,
+    recover_interrupted_prints,
+    save_state as save_order_state,
+    timestamp as state_timestamp,
+    transition_package,
+)
 from core.paths import get_data_path
 
 DHL_CODE = "DHLECOMMP"
@@ -66,26 +75,16 @@ RETRY_AFTER_SECONDS = 300         # the API allows one carrier change per packag
 # --------------------------------------------------------------------------- #
 # small helpers
 # --------------------------------------------------------------------------- #
-def load_state():
-    if os.path.exists(STATE_FILE):
-        try:
-            with open(STATE_FILE, encoding="utf-8") as f:
-                state = json.load(f)
-                if isinstance(state, dict):
-                    state.setdefault("packages", {})
-                    state.setdefault("sellers_seen", [])
-                    state.setdefault("in_progress", {})
-                    return state
-        except Exception as e:
-            log(f"Warning: Failed to load {STATE_FILE}: {e}")
-    return {"packages": {}, "sellers_seen": [], "in_progress": {}}
+def load_state(recover_interrupted=True):
+    state = load_order_state(STATE_FILE)
+    if recover_interrupted and recover_interrupted_prints(state):
+        save_state(state)
+        log("Recovered interrupted print submissions; check the printer queue before retrying them.")
+    return state
 
 
 def save_state(state):
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, STATE_FILE)
+    save_order_state(state, STATE_FILE)
 
 
 def get_seller_cargo(seller):
@@ -131,7 +130,7 @@ def is_dhl(pkg):
 
 
 def pid_of(pkg):
-    return str(pkg.get("shipmentPackageId"))
+    return package_identity(pkg)
 
 
 # --------------------------------------------------------------------------- #
@@ -217,8 +216,118 @@ def refetch_as_dhl(pkg, opts, tries=6):
 # --------------------------------------------------------------------------- #
 # printing
 # --------------------------------------------------------------------------- #
+class PrinterUnavailableError(RuntimeError):
+    """Raised when Windows reports that the selected printer cannot accept a job."""
+
+
+class PrinterSubmissionUnknownError(RuntimeError):
+    """Raised when the app cannot determine whether a timed-out job reached the spooler."""
+
+
+def _default_windows_printer() -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    winspool = ctypes.WinDLL("winspool.drv", use_last_error=True)
+    get_default_printer = winspool.GetDefaultPrinterW
+    get_default_printer.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    get_default_printer.restype = wintypes.BOOL
+    required = wintypes.DWORD()
+    get_default_printer(None, ctypes.byref(required))
+    if not required.value:
+        raise OSError("Windows has no default printer configured.")
+    name = ctypes.create_unicode_buffer(required.value)
+    if not get_default_printer(name, ctypes.byref(required)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return name.value
+
+
+def printer_ready(printer) -> tuple[bool, str]:
+    if not sys.platform.startswith("win"):
+        return True, ""
+
+    import ctypes
+    from ctypes import wintypes
+
+    class PrinterInfo6(ctypes.Structure):
+        _fields_ = [("status", wintypes.DWORD)]
+
+    try:
+        printer_name = str(printer or _default_windows_printer())
+        winspool = ctypes.WinDLL("winspool.drv", use_last_error=True)
+        open_printer = winspool.OpenPrinterW
+        open_printer.argtypes = [
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.HANDLE),
+            wintypes.LPVOID,
+        ]
+        open_printer.restype = wintypes.BOOL
+        get_printer = winspool.GetPrinterW
+        get_printer.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPBYTE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        get_printer.restype = wintypes.BOOL
+        close_printer = winspool.ClosePrinter
+        close_printer.argtypes = [wintypes.HANDLE]
+        close_printer.restype = wintypes.BOOL
+
+        handle = wintypes.HANDLE()
+        if not open_printer(printer_name, ctypes.byref(handle), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            required = wintypes.DWORD()
+            get_printer(handle, 6, None, 0, ctypes.byref(required))
+            if not required.value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            buffer = ctypes.create_string_buffer(required.value)
+            if not get_printer(
+                handle,
+                6,
+                buffer,
+                required.value,
+                ctypes.byref(required),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+            status = ctypes.cast(
+                buffer, ctypes.POINTER(PrinterInfo6)
+            ).contents.status
+        finally:
+            close_printer(handle)
+    except (OSError, AttributeError) as exc:
+        return False, f"Could not verify printer readiness: {exc}"
+
+    unavailable_flags = (
+        0x00000001  # paused
+        | 0x00000002  # error
+        | 0x00000004  # pending deletion
+        | 0x00000008  # paper jam
+        | 0x00000010  # paper out
+        | 0x00000040  # paper problem
+        | 0x00000080  # offline
+        | 0x00000800  # output bin full
+        | 0x00001000  # not available
+        | 0x00008000  # initializing
+        | 0x00040000  # no toner
+        | 0x00100000  # user intervention
+        | 0x00200000  # out of memory
+        | 0x00400000  # door open
+        | 0x00800000  # server unknown
+    )
+    if status & unavailable_flags:
+        return False, f"Windows printer status is not ready (0x{status:08x})."
+    return True, ""
+
+
 def send_to_printer(pdf_path, printer):
     pdf_path = os.path.abspath(pdf_path)
+    ready, reason = printer_ready(printer)
+    if not ready:
+        log(f"PRINT BLOCKED: {reason} No job was sent to the printer.")
+        raise PrinterUnavailableError(reason)
     try:
         if sys.platform.startswith("win"):
             sumatra = os.getenv("SUMATRA_PATH", DEFAULT_SUMATRA_PATH)
@@ -230,9 +339,11 @@ def send_to_printer(pdf_path, printer):
             return False
         cmd = ["lp"] + (["-d", printer] if printer else []) + [pdf_path]
         return subprocess.run(cmd, timeout=60).returncode == 0
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         log(f"PRINT ERROR: Printing timed out after 60s for {pdf_path}")
-        return False
+        raise PrinterSubmissionUnknownError(
+            "The print command timed out; check the printer queue before retrying."
+        ) from exc
     except Exception as e:                           # noqa: BLE001
         log(f"PRINT ERROR: {e}")
         return False
@@ -262,30 +373,65 @@ def poll_once(opts, state, attempts, seller, baseline_only=False, on_processed=N
     log(f"[{tag}] Trendyol returned {len(packages)} package(s) for this poll.")
     seen = state["packages"]
     in_progress = state.setdefault("in_progress", {})
-    new = [p for p in packages if pid_of(p) not in seen]
-    log(f"[{tag}] {len(new)} package(s) are new to the local processed-order state.")
+    detected = []
+    eligible = []
+    for package in packages:
+        pid = pid_of(package)
+        meta = seen.get(pid)
+        if meta is None:
+            meta = transition_package(
+                state,
+                package,
+                "detected",
+                action="detected",
+                event_type="detected",
+            )
+            detected.append(package)
+        retryable_pending = (
+            meta.get("status") == "pending_print"
+            and meta.get("action") == "printer_unavailable"
+            and meta.get("print_status") == "not_submitted"
+        )
+        if meta.get("status") in ("detected", "retrying") or retryable_pending:
+            progress = in_progress.get(pid, {})
+            if time.time() >= progress.get("retry_at", 0):
+                eligible.append(package)
+
+    log(f"[{tag}] {len(detected)} package(s) are new to the local processed-order state.")
 
     if baseline_only:
-        for p in new:
-            seen[pid_of(p)] = {"orderNumber": p.get("orderNumber"), "action": "baseline"}
+        for package in detected:
+            transition_package(
+                state,
+                package,
+                "baseline",
+                action="baseline",
+                event_type="baseline",
+            )
         if not opts.dry_run:
             save_state(state)
-        log(f"[{tag}] First run for this seller: {len(new)} existing package(s) marked as already handled "
+        log(f"[{tag}] First run for this seller: {len(detected)} existing package(s) marked as already handled "
             "(not printed). Only orders arriving from now on will be processed.")
         return
 
-    if not new:
+    if not eligible:
+        if detected and not opts.dry_run:
+            save_state(state)
         return
-    log(f"[{tag}] {len(new)} new package(s) found")
+    log(f"[{tag}] {len(eligible)} package(s) are ready for processing")
 
     ready = []
-    for p in new:
+    for p in eligible:
         pid, order = pid_of(p), p.get("orderNumber")
         name = (p.get("shipmentAddress") or {}).get("fullName", "?")
         carrier = p.get("cargoProviderName") or "?"
 
         kind, do_print, do_save = tl.route(p, patterns, opts.mixed)
         todo = " + ".join(x for x, on in (("print", do_print), (f"save PDF ({kind})", do_save)) if on)
+
+        if in_progress.get(pid, {}).get("print_original"):
+            ready.append(p)
+            continue
 
         if is_target_cargo(p, target_cargo) or opts.no_switch or (kind == "outsourced" and opts.no_switch_outsourced):
             ready.append(p)
@@ -296,43 +442,87 @@ def poll_once(opts, state, attempts, seller, baseline_only=False, on_processed=N
             continue
 
         pkg_prog = in_progress.setdefault(pid, {})
+        pkg_prog.setdefault("seller", str((p.get("_seller") or {}).get("id") or ""))
         retry_at = pkg_prog.get("retry_at", 0)
         if time.time() < retry_at:
             continue                                  # waiting out the 5-minute window
 
         current_attempts = pkg_prog.get("switch_attempts", 0) + 1
         pkg_prog["switch_attempts"] = current_attempts
+        pkg_prog["updated_at"] = state_timestamp()
+        transition_package(
+            state,
+            p,
+            "retrying",
+            action="cargo_switching",
+            event_type="cargo_switch_started",
+            retry_count=current_attempts,
+        )
+        save_state(state)
         ok, msg = switch_to_cargo(pid, seller, target_cargo)
         if not ok:
             pkg_prog["retry_at"] = time.time() + RETRY_AFTER_SECONDS
             pkg_prog["last_error"] = msg
-            save_state(state)
+            pkg_prog["updated_at"] = state_timestamp()
             log(f"[{tag}] SWITCH FAILED order {order} ({name}), attempt {current_attempts}/{MAX_SWITCH_ATTEMPTS}: {msg}")
             if current_attempts >= MAX_SWITCH_ATTEMPTS:
                 if opts.print_on_fail:
                     log(f"  giving up -> printing the ORIGINAL ({carrier}) label for order {order}")
+                    pkg_prog["print_original"] = True
+                    pkg_prog["updated_at"] = state_timestamp()
                     ready.append(p)
                 else:
                     log(f"  giving up on order {order}. Handle it manually; marked as failed.")
-                    seen[pid] = {
-                        "orderNumber": order,
-                        "action": "switch_failed",
-                        "seller": (p.get("_seller") or {}).get("id"),
-                        "carrier": carrier,
-                        "last_error": msg,
-                        "at": datetime.now().isoformat(timespec="seconds"),
-                    }
+                    transition_package(
+                        state,
+                        p,
+                        "failed",
+                        action="switch_failed",
+                        print_status="not_submitted",
+                        event_type="processing_failed",
+                        error=msg,
+                    )
                     in_progress.pop(pid, None)
-                    save_state(state)
+            else:
+                transition_package(
+                    state,
+                    p,
+                    "retrying",
+                    action="cargo_switch_retry",
+                    event_type="cargo_switch_retry",
+                    print_status="not_submitted",
+                    error=msg,
+                    retry_count=current_attempts,
+                )
+            save_state(state)
             continue
 
         fresh = refetch_as_cargo(p, opts, seller=seller)
         if fresh is None:
-            pkg_prog["last_error"] = f"Carrier switch accepted, but package does not report {cargo_label} yet"
+            message = f"Carrier switch accepted, but package does not report {cargo_label} yet"
+            pkg_prog["last_error"] = message
+            pkg_prog["retry_at"] = time.time() + RETRY_AFTER_SECONDS
+            pkg_prog["updated_at"] = state_timestamp()
+            transition_package(
+                state,
+                p,
+                "retrying",
+                action="cargo_switch_retry",
+                event_type="cargo_switch_retry",
+                error=message,
+                retry_count=current_attempts,
+            )
             save_state(state)
             log(f"[{tag}] Switched order {order} but it does not report {cargo_label} yet; will check again next cycle")
             continue
         log(f"[{tag}] Order {order} ({name}): {carrier} -> {fresh.get('cargoProviderName')}")
+        transition_package(
+            state,
+            fresh,
+            "detected",
+            action="detected",
+            retry_count=current_attempts,
+        )
         ready.append(fresh)
 
     if opts.dry_run:
@@ -343,6 +533,8 @@ def poll_once(opts, state, attempts, seller, baseline_only=False, on_processed=N
         return
 
     if not ready:
+        if detected:
+            save_state(state)
         return
 
     # ---- decide per package: print, save as outsourced PDF, or both (mixed) ----
@@ -352,20 +544,58 @@ def poll_once(opts, state, attempts, seller, baseline_only=False, on_processed=N
     to_print = [p for p in ready if plan[pid_of(p)][1]]
     to_save = [p for p in ready if plan[pid_of(p)][2]]
 
+    save_errors = {}
     # outsourced PDFs first (they don't need the printer)
     for p in to_save:
         pid, kind = pid_of(p), plan[pid_of(p)][0]
         pkg_prog = in_progress.setdefault(pid, {})
         saved_path = pkg_prog.get("saved_pdf")
         if saved_path and os.path.exists(saved_path):
+            if not any(
+                event.get("type") == "outsourced_saved"
+                and event.get("package_id") == pid
+                for event in state["events"]
+            ):
+                add_event(
+                    state,
+                    pid,
+                    str((p.get("_seller") or {}).get("id") or ""),
+                    "outsourced_saved",
+                    kind=kind,
+                    pdf=saved_path,
+                    order_number=str(p.get("orderNumber") or ""),
+                )
+                save_state(state)
             continue
         who = (p.get("shipmentAddress") or {}).get("fullName", "?")
         try:
             saved_path = tl.save_outsourced_pdf(p, opts.label, kind)
             pkg_prog["saved_pdf"] = saved_path
+            pkg_prog["updated_at"] = state_timestamp()
+            add_event(
+                state,
+                pid,
+                str((p.get("_seller") or {}).get("id") or ""),
+                "outsourced_saved",
+                kind=kind,
+                pdf=saved_path,
+                order_number=str(p.get("orderNumber") or ""),
+            )
             save_state(state)
         except OSError as e:
             log(f"[{tag}] SAVE FAILED order {p.get('orderNumber')} ({who}): {e}")
+            transition_package(
+                state,
+                p,
+                "failed",
+                action="pdf_save_failed",
+                print_status="not_submitted",
+                event_type="processing_failed",
+                error=str(e),
+            )
+            in_progress.pop(pid, None)
+            save_errors[pid] = str(e)
+            save_state(state)
             continue
         if kind == "mixed":
             log(f"[{tag}] MIXED order {p.get('orderNumber')} ({who}): has outsourced AND in-stock items "
@@ -375,40 +605,214 @@ def poll_once(opts, state, attempts, seller, baseline_only=False, on_processed=N
 
     printed_ok = set()
     if to_print:
-        label_numbers = None
+        can_submit = True
         if not opts.no_print:
-            label_numbers = reserve_print_numbers(to_print)
-        pdf = make_label_pdf(to_print, opts, label_numbers)
-        if opts.no_print or send_to_printer(pdf, opts.printer):
-            printed_ok = {pid_of(p) for p in to_print}
-            log(f"{'Saved' if opts.no_print else 'Printed'} {len(to_print)} label(s): {pdf}")
-        else:
-            log(f"PRINT FAILED for {pdf}. Those packages stay pending and will be retried next cycle.")
+            can_submit, printer_error = printer_ready(opts.printer)
+            if not can_submit:
+                log(f"PRINT BLOCKED: {printer_error} No job was sent to the printer.")
+                for package in to_print:
+                    pid = pid_of(package)
+                    transition_package(
+                        state,
+                        package,
+                        "pending_print",
+                        action="printer_unavailable",
+                        print_status="not_submitted",
+                        event_type="print_blocked",
+                        error=printer_error,
+                        kind=plan[pid][0],
+                    )
+                    progress = in_progress.setdefault(pid, {})
+                    progress.update(
+                        {
+                            "seller": str((package.get("_seller") or {}).get("id") or ""),
+                            "retry_at": time.time() + RETRY_AFTER_SECONDS,
+                            "updated_at": state_timestamp(),
+                        }
+                    )
+                save_state(state)
+
+        if can_submit:
+            try:
+                label_numbers = None
+                if not opts.no_print:
+                    label_numbers = reserve_print_numbers(to_print)
+                pdf = make_label_pdf(to_print, opts, label_numbers)
+            except Exception as exc:
+                for package in to_print:
+                    pid = pid_of(package)
+                    transition_package(
+                        state,
+                        package,
+                        "failed",
+                        action="label_generation_failed",
+                        print_status="not_submitted",
+                        event_type="processing_failed",
+                        error=str(exc),
+                        kind=plan[pid][0],
+                    )
+                    in_progress.pop(pid, None)
+                    save_errors[pid] = str(exc)
+                save_state(state)
+                log(f"LABEL GENERATION FAILED; no labels were sent: {exc}")
+            else:
+                if opts.no_print:
+                    printed_ok = {pid_of(package) for package in to_print}
+                    log(f"Saved {len(to_print)} label(s): {pdf}")
+                else:
+                    for package in to_print:
+                        transition_package(
+                            state,
+                            package,
+                            "printing",
+                            action="printing",
+                            print_status="pending",
+                            event_type="print_started",
+                            kind=plan[pid_of(package)][0],
+                        )
+                    save_state(state)
+                    try:
+                        submitted = send_to_printer(pdf, opts.printer)
+                    except PrinterUnavailableError as exc:
+                        submitted = False
+                        outcome = "pending_print"
+                        error = str(exc)
+                    except PrinterSubmissionUnknownError as exc:
+                        submitted = False
+                        outcome = "submission_unknown"
+                        error = str(exc)
+                    else:
+                        outcome = "awaiting_verification" if submitted else "failed"
+                        error = None if submitted else "The printer command rejected the job."
+
+                    for package in to_print:
+                        pid = pid_of(package)
+                        if submitted:
+                            printed_ok.add(pid)
+                            transition_package(
+                                state,
+                                package,
+                                "awaiting_verification",
+                                action="submitted to printer",
+                                print_status="submitted",
+                                event_type="printer_submitted",
+                                kind=plan[pid][0],
+                            )
+                        else:
+                            transition_package(
+                                state,
+                                package,
+                                outcome,
+                                action=(
+                                    "printer_unavailable"
+                                    if outcome == "pending_print"
+                                    else outcome
+                                ),
+                                print_status=(
+                                    "not_submitted"
+                                    if outcome == "pending_print"
+                                    else "unknown"
+                                    if outcome == "submission_unknown"
+                                    else "failed"
+                                ),
+                                event_type=(
+                                    "print_blocked"
+                                    if outcome == "pending_print"
+                                    else "submission_unknown"
+                                    if outcome == "submission_unknown"
+                                    else "print_failed"
+                                ),
+                                error=error,
+                                kind=plan[pid][0],
+                            )
+                        if outcome == "pending_print":
+                            progress = in_progress.setdefault(pid, {})
+                            progress.update(
+                                {
+                                    "seller": str(
+                                        (package.get("_seller") or {}).get("id") or ""
+                                    ),
+                                    "retry_at": time.time() + RETRY_AFTER_SECONDS,
+                                    "updated_at": state_timestamp(),
+                                }
+                            )
+                        else:
+                            in_progress.pop(pid, None)
+                    save_state(state)
+                    if submitted:
+                        log(f"Submitted {len(to_print)} label(s) to the printer: {pdf}")
+                    else:
+                        log(f"Print submission result: {outcome}; check the queue before any retry. {error}")
 
     for p in ready:
         pid = pid_of(p)
         kind, do_print, do_save = plan[pid]
         pkg_prog = in_progress.get(pid, {})
         has_saved_pdf = bool(pkg_prog.get("saved_pdf") and os.path.exists(pkg_prog["saved_pdf"]))
-        if (do_print and pid not in printed_ok) or (do_save and not has_saved_pdf):
-            continue                                   # something failed -> retry next cycle
-        action = ("outsourced" if not do_print else
-                  "printed+saved" if do_save else
-                  "saved" if opts.no_print else "printed")
-        seen[pid] = {
-            "orderNumber": p.get("orderNumber"),
-            "seller": (p.get("_seller") or {}).get("id"),
-            "tracking": str(p.get("cargoTrackingNumber")),
-            "carrier": p.get("cargoProviderName"),
-            "kind": kind,
-            "action": action,
-            "pdf": pkg_prog.get("saved_pdf"),
-            "print_status": "success" if do_print else "skipped",
-            "pdf_status": "success" if do_save else "skipped",
-            "last_error": None,
-            "retry_count": pkg_prog.get("switch_attempts", 0),
-            "at": datetime.now().isoformat(timespec="seconds"),
-        }
+        if do_save and not has_saved_pdf and not (do_print and pid in printed_ok):
+            continue
+        if do_print and pid not in printed_ok:
+            continue
+
+        if do_print and not opts.no_print:
+            seen[pid].update(
+                {
+                    "kind": kind,
+                    "pdf": pkg_prog.get("saved_pdf"),
+                    "pdf_status": (
+                        "failed"
+                        if pid in save_errors
+                        else "success"
+                        if has_saved_pdf
+                        else "skipped"
+                    ),
+                    "last_error": save_errors.get(pid),
+                    "retry_count": pkg_prog.get("switch_attempts", 0),
+                }
+            )
+            in_progress.pop(pid, None)
+            continue
+
+        if do_print and opts.no_print:
+            status, action, print_status, event_type = (
+                "pending_print",
+                "pdf_saved",
+                "not_submitted",
+                "pdf_saved",
+            )
+        elif do_print:
+            status, action, print_status, event_type = (
+                "awaiting_verification",
+                "printed",
+                "submitted",
+                "printer_submitted",
+            )
+        else:
+            status, action, print_status, event_type = (
+                "outsourced",
+                "outsourced",
+                "skipped",
+                None,
+            )
+        transition_package(
+            state,
+            p,
+            status,
+            action=action,
+            print_status=print_status,
+            event_type=event_type,
+            kind=kind,
+            pdf=pkg_prog.get("saved_pdf"),
+            pdf_status=(
+                "failed"
+                if pid in save_errors
+                else "success"
+                if has_saved_pdf
+                else "skipped"
+            ),
+            error=save_errors.get(pid),
+            retry_count=pkg_prog.get("switch_attempts", 0),
+        )
         in_progress.pop(pid, None)
     save_state(state)
     if on_processed:

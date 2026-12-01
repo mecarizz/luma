@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -31,6 +32,7 @@ from core.classifier import ClassificationResult, OutsourcedClassifier
 from core.i18n import ask_yes_no, tr
 from core.logger import CallbackLogHandler, get_logger
 from core.manual_orders import prepare_package_for_cargo
+from core.order_state import timestamp as state_timestamp, transition_package
 from core.paths import get_data_path
 from core.reporting import ReportingEngine
 from core.seller_models import CARGO_PROVIDERS, SellerProfile
@@ -327,6 +329,7 @@ class _PrintOrdersWorker(QThread):
             import trendyol_watcher as watcher
             from core.label_sequence import reserve_print_numbers
 
+            state = watcher.load_state(recover_interrupted=False)
             prepared: Dict[str, List[Dict[str, Any]]] = {}
             for package in self.packages:
                 seller_id = str((package.get("_seller") or {}).get("id") or "")
@@ -352,6 +355,34 @@ class _PrintOrdersWorker(QThread):
 
             for seller_id, seller_packages in prepared.items():
                 profile = self.profiles[seller_id]
+                ready, reason = watcher.printer_ready(profile.printer_name)
+                if not ready:
+                    for package in seller_packages:
+                        transition_package(
+                            state,
+                            package,
+                            "pending_print",
+                            action="printer_unavailable",
+                            print_status="not_submitted",
+                            event_type="print_blocked",
+                            error=reason,
+                        )
+                        package_id = watcher.pid_of(package)
+                        progress = state["in_progress"].setdefault(package_id, {})
+                        progress.update(
+                            {
+                                "seller": seller_id,
+                                "retry_at": time.time() + watcher.RETRY_AFTER_SECONDS,
+                                "updated_at": state_timestamp(),
+                            }
+                        )
+                    watcher.save_state(state)
+                    errors.append(
+                        f"{profile.display_tag}: printing was blocked because "
+                        f"printer {profile.printer_name!r} is unavailable: {reason}"
+                    )
+                    continue
+
                 try:
                     labels.register_font()
                     label_numbers = reserve_print_numbers(seller_packages)
@@ -360,16 +391,97 @@ class _PrintOrdersWorker(QThread):
                         SellerWorker._watcher_options(profile),
                         label_numbers,
                     )
-                    if watcher.send_to_printer(pdf_path, profile.printer_name):
-                        printed_count += len(seller_packages)
-                    else:
-                        errors.append(
-                            f"{profile.display_tag}: could not send {len(seller_packages)} label(s) "
-                            f"to printer {profile.printer_name!r}. PDF: {pdf_path}"
-                        )
                 except (Exception, SystemExit) as exc:
+                    for package in seller_packages:
+                        transition_package(
+                            state,
+                            package,
+                            "failed",
+                            action="label_generation_failed",
+                            print_status="not_submitted",
+                            event_type="processing_failed",
+                            error=str(exc),
+                        )
+                    watcher.save_state(state)
                     errors.append(
-                        f"{profile.display_tag}: label generation/printing failed: {exc}"
+                        f"{profile.display_tag}: label generation failed: {exc}"
+                    )
+                    continue
+
+                for package in seller_packages:
+                    transition_package(
+                        state,
+                        package,
+                        "printing",
+                        action="manual_printing",
+                        print_status="pending",
+                        event_type="manual_print_started",
+                    )
+                watcher.save_state(state)
+
+                try:
+                    submitted = watcher.send_to_printer(pdf_path, profile.printer_name)
+                except watcher.PrinterUnavailableError as exc:
+                    submitted = False
+                    outcome = "pending_print"
+                    event_type = "print_blocked"
+                    action = "printer_unavailable"
+                    print_status = "not_submitted"
+                    error = str(exc)
+                except watcher.PrinterSubmissionUnknownError as exc:
+                    submitted = False
+                    outcome = "submission_unknown"
+                    event_type = "submission_unknown"
+                    action = outcome
+                    print_status = "unknown"
+                    error = str(exc)
+                else:
+                    outcome = "awaiting_verification" if submitted else "failed"
+                    event_type = "manual_print_submitted" if submitted else "print_failed"
+                    action = "manually submitted" if submitted else "print_failed"
+                    print_status = "submitted" if submitted else "failed"
+                    error = None if submitted else "The printer command rejected the job."
+
+                for package in seller_packages:
+                    if submitted:
+                        transition_package(
+                            state,
+                            package,
+                            outcome,
+                            action=action,
+                            print_status=print_status,
+                            event_type=event_type,
+                            pdf=pdf_path,
+                            pdf_status="skipped",
+                        )
+                    else:
+                        transition_package(
+                            state,
+                            package,
+                            outcome,
+                            action=action,
+                            print_status=print_status,
+                            event_type=event_type,
+                            error=error,
+                            pdf=pdf_path,
+                        )
+                        if outcome == "pending_print":
+                            package_id = watcher.pid_of(package)
+                            progress = state["in_progress"].setdefault(package_id, {})
+                            progress.update(
+                                {
+                                    "seller": seller_id,
+                                    "retry_at": time.time() + watcher.RETRY_AFTER_SECONDS,
+                                    "updated_at": state_timestamp(),
+                                }
+                            )
+                watcher.save_state(state)
+                if submitted:
+                    printed_count += len(seller_packages)
+                else:
+                    errors.append(
+                        f"{profile.display_tag}: printer result was {outcome}: {error}. "
+                        f"Check the printer queue before retrying. PDF: {pdf_path}"
                     )
         except (Exception, SystemExit) as exc:
             errors.append(f"Label printing could not start: {type(exc).__name__}: {exc}")

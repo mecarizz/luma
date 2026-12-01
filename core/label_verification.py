@@ -89,10 +89,12 @@ class LabelVerificationSession:
         self,
         references: list[Mapping[str, Any]],
         data_dir: str | Path | None = None,
+        record_order_state: bool = False,
     ):
         self.session_id = uuid.uuid4().hex
         self.created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self._lock = threading.RLock()
+        self._record_order_state = record_order_state
         self._references: dict[str, dict[str, Any]] = {}
         self._tracking_codes: dict[str, set[str]] = {}
         self._identifier_codes: dict[str, set[str]] = {}
@@ -195,9 +197,13 @@ class LabelVerificationSession:
                 self._scan_events.append(event)
 
             try:
+                if result["status"] == "verified" and self._record_order_state:
+                    from core.order_state import mark_label_verified
+
+                    mark_label_verified(result["reference"])
                 snapshot = self._snapshot_unlocked()
                 self._persist_snapshot(snapshot)
-            except OSError:
+            except (OSError, RuntimeError):
                 if result["status"] in ("unexpected",):
                     self._unexpected_count -= 1
                     self._unexpected_events.pop()
@@ -359,6 +365,10 @@ class _VerificationRequestHandler(BaseHTTPRequestHandler):
             logger.exception("Could not save label verification scan.")
             self._send_json(500, {"error": f"Could not save scan result: {exc}"})
             return
+        except RuntimeError as exc:
+            logger.exception("Could not update order-processing state after a label scan.")
+            self._send_json(500, {"error": f"Could not update order state: {exc}"})
+            return
         self._send_json(200, result)
 
     def _authorized(self, query: str, allow_query: bool = False) -> bool:
@@ -413,7 +423,11 @@ class LabelVerificationServer:
             if data_dir
             else get_data_path("data") / "label_verification"
         )
-        self.session = LabelVerificationSession(references, self.data_dir)
+        self.session = LabelVerificationSession(
+            references,
+            self.data_dir,
+            record_order_state=True,
+        )
         self.token = secrets.token_urlsafe(32)
         self.ca_cert_path: Path | None = None
         self._https_server: _VerificationHTTPServer | None = None

@@ -73,9 +73,19 @@ class ReportsTab(QWidget):
         metrics_layout.setSpacing(12)
 
         self.card_total = MetricCard("Total Handled", "0", "All historical packages", accent_color="#2dd4bf")
-        self.card_printed = MetricCard("Labels Printed", "0", "Thermal printed", accent_color="#34d399")
+        self.card_printed = MetricCard(
+            "Labels Submitted",
+            "0",
+            "Accepted by printer queue",
+            accent_color="#34d399",
+        )
         self.card_outsourced = MetricCard("Outsourced", "0", "Supplier forwarded", accent_color="#38bdf8")
-        self.card_failed = MetricCard("Failed / Blocked", "0", "Carrier/print errors", accent_color="#f87171")
+        self.card_failed = MetricCard(
+            "Needs Attention",
+            "0",
+            "Failures, retries, or pending printer checks",
+            accent_color="#f87171",
+        )
 
         metrics_layout.addWidget(self.card_total)
         metrics_layout.addWidget(self.card_printed)
@@ -88,7 +98,7 @@ class ReportsTab(QWidget):
 
         # Tab 1: Daily Throughput
         self.daily_table = QTableWidget(0, 6)
-        self.daily_table.setHorizontalHeaderLabels(["Date", "Total Handled", "Printed", "Outsourced", "Mixed", "Failed"])
+        self.daily_table.setHorizontalHeaderLabels(["Date", "Total Handled", "Labels Submitted", "Outsourced", "Mixed", "Failed"])
         self.daily_table.setAlternatingRowColors(True)
         self.daily_table.verticalHeader().setVisible(False)
         self.daily_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -104,7 +114,7 @@ class ReportsTab(QWidget):
 
         # Tab 3: Seller Distribution
         self.seller_table = QTableWidget(0, 5)
-        self.seller_table.setHorizontalHeaderLabels(["Seller", "Total Handled", "Printed", "Outsourced", "Failed"])
+        self.seller_table.setHorizontalHeaderLabels(["Seller", "Total Handled", "Labels Submitted", "Outsourced", "Needs Attention"])
         self.seller_table.setAlternatingRowColors(True)
         self.seller_table.verticalHeader().setVisible(False)
         self.seller_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -133,7 +143,7 @@ class ReportsTab(QWidget):
         self.daily_table.setHorizontalHeaderLabels([
             tr("Date", language),
             tr("Total Handled", language),
-            tr("Printed", language),
+            tr("Labels Submitted", language),
             tr("Outsourced", language),
             tr("Mixed", language),
             tr("Failed", language),
@@ -148,14 +158,36 @@ class ReportsTab(QWidget):
         self.seller_table.setHorizontalHeaderLabels([
             tr("Seller", language),
             tr("Total Handled", language),
-            tr("Printed", language),
+            tr("Labels Submitted", language),
             tr("Outsourced", language),
-            tr("Failed", language),
+            tr("Needs Attention", language),
         ])
         self.refresh_report()
 
     def refresh_report(self) -> None:
-        stats = self._engine.get_summary()
+        try:
+            stats = self._engine.get_summary()
+        except RuntimeError as exc:
+            for card in (
+                self.card_total,
+                self.card_printed,
+                self.card_outsourced,
+                self.card_failed,
+            ):
+                card.set_value("!")
+                card.setToolTip(str(exc))
+            self.daily_table.setRowCount(0)
+            self.carrier_table.setRowCount(0)
+            self.seller_table.setRowCount(0)
+            return
+
+        for card in (
+            self.card_total,
+            self.card_printed,
+            self.card_outsourced,
+            self.card_failed,
+        ):
+            card.setToolTip("")
 
         self.card_total.set_value(stats.total_packages)
         self.card_printed.set_value(stats.printed_count)
@@ -213,7 +245,7 @@ class ReportsTab(QWidget):
                 tr("Export Successful", self.language),
                 tr("Exported audit report to:\n{path}", self.language).format(path=file_path),
             )
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             QMessageBox.critical(
                 self,
                 tr("Export Failed", self.language),

@@ -4,10 +4,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -25,6 +24,7 @@ from PySide6.QtWidgets import (
 from core.catalog import ProductCatalog
 from core.config import get_config
 from core.i18n import tr
+from core.order_state import local_now
 from core.paths import get_data_path
 from core.reporting import ReportingEngine
 from core.seller_manager import SellerManager
@@ -262,12 +262,17 @@ class DashboardTab(QWidget):
 
         self.card_active_sellers = MetricCard("Active Sellers", "0", "Connected stores", accent_color="#38bdf8")
         self.card_total_handled = MetricCard("Total Handled", "0", "All-time packages", accent_color="#2dd4bf")
-        self.card_orders_today = MetricCard("Orders Processed Today", "0", "Thermal printed", accent_color="#34d399")
+        self.card_orders_today = MetricCard(
+            "Labels Submitted Today",
+            "0",
+            "Physically verified: 0",
+            accent_color="#34d399",
+        )
         self.card_outsourced_today = MetricCard("Outsourced Today", "0", "Forwarded to supplier", accent_color="#f59e0b")
         self.card_outsourced_today.setCursor(Qt.PointingHandCursor)
         self.card_outsourced_today.setToolTip("Click to view today's outsourced orders")
         self.card_outsourced_today.clicked.connect(self.open_outsourced_dialog)
-        self.card_errors = MetricCard("Failed / Retrying", "0", "Requires attention", accent_color="#f87171")
+        self.card_errors = MetricCard("Needs Attention", "0", "Unresolved package states", accent_color="#f87171")
 
         cards_layout.addWidget(self.card_active_sellers)
         cards_layout.addWidget(self.card_total_handled)
@@ -368,9 +373,22 @@ class DashboardTab(QWidget):
         layout.addWidget(self.order_table, 1)
 
         self._today_outsourced_count = 0
+        self._today_verified_count = 0
         self.set_language("en")
         self.populate_initial_orders()
         self.refresh_metrics()
+        self._metrics_timer = QTimer(self)
+        self._metrics_timer.setInterval(60_000)
+        self._metrics_timer.timeout.connect(self.refresh_metrics)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.refresh_metrics()
+        self._metrics_timer.start()
+
+    def hideEvent(self, event) -> None:
+        self._metrics_timer.stop()
+        super().hideEvent(event)
 
     def set_seller_manager(self, manager: SellerManager) -> None:
         self.seller_manager = manager
@@ -391,6 +409,9 @@ class DashboardTab(QWidget):
         self.card_active_sellers.set_language(language)
         self.card_total_handled.set_language(language)
         self.card_orders_today.set_language(language)
+        self.card_orders_today.set_subtitle(
+            f"{tr('Physically verified', language)}: {self._today_verified_count}"
+        )
         self.card_outsourced_today.set_language(language)
         self.card_errors.set_language(language)
 
@@ -424,19 +445,42 @@ class DashboardTab(QWidget):
 
     def refresh_metrics(self) -> None:
         """Derive real metrics from state and catalog without blocking GUI."""
-        stats = self._reporting.get_summary()
+        try:
+            stats = self._reporting.get_summary()
+            outsourced_today = self._reporting.get_outsourced_orders(today_only=True)
+        except RuntimeError as exc:
+            self.card_errors.set_value("!")
+            self.card_errors.setToolTip(str(exc))
+            self.refresh_btn.setToolTip(str(exc))
+            return
+        self.card_errors.setToolTip(
+            tr(
+                "Active: {active}; retrying: {retrying}; waiting for printer: {pending}; "
+                "submission needs checking: {unknown}",
+                self.language,
+            ).format(
+                active=stats.failed_count,
+                retrying=stats.retrying_count,
+                pending=stats.pending_print_count,
+                unknown=stats.submission_unknown_count,
+            )
+        )
+        self.refresh_btn.setToolTip("")
 
         # 1. Total Handled
         self.card_total_handled.set_value(stats.total_packages)
 
         # 2. Orders today
-        today_str = datetime.now().strftime("%Y-%m-%d")
+        today_str = local_now().date().isoformat()
         today_data = stats.by_day.get(today_str, {})
         today_count = today_data.get("printed", 0)
         self.card_orders_today.set_value(today_count)
+        self._today_verified_count = today_data.get("verified", 0)
+        self.card_orders_today.set_subtitle(
+            f"{tr('Physically verified', self.language)}: {self._today_verified_count}"
+        )
 
         # 3. Outsourced today
-        outsourced_today = self._reporting.get_outsourced_orders(today_only=True)
         self._today_outsourced_count = len(outsourced_today)
         self.card_outsourced_today.set_value(self._today_outsourced_count)
 
@@ -488,7 +532,12 @@ class DashboardTab(QWidget):
 
     def populate_initial_orders(self) -> None:
         """Pre-populate the recent orders table with the latest handled packages from disk."""
-        state = self._reporting._load_state()
+        try:
+            state = self._reporting._load_state()
+        except RuntimeError as exc:
+            self.card_errors.set_value("!")
+            self.card_errors.setToolTip(str(exc))
+            return
         packages = state.get("packages", {})
         if not packages:
             return

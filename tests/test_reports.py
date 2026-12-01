@@ -93,6 +93,59 @@ class TestReporting(unittest.TestCase):
         self.assertIn("2026-11-08", stats.by_day)
         self.assertEqual(stats.by_day["2026-11-10"]["total"], 2)
 
+    def test_daily_events_deduplicate_and_use_istanbul_calendar_days(self):
+        state = {
+            "packages": {
+                "package-1": {
+                    "shipmentPackageId": "package-1",
+                    "orderNumber": "10001",
+                    "seller": "seller-1",
+                    "action": "printed",
+                    "status": "awaiting_verification",
+                    "print_status": "submitted",
+                    "at": "2026-03-11T00:30:00+03:00",
+                },
+                "package-2": {
+                    "shipmentPackageId": "package-2",
+                    "orderNumber": "10002",
+                    "seller": "seller-1",
+                    "action": "printed",
+                    "status": "awaiting_verification",
+                    "print_status": "submitted",
+                    "at": "2026-03-11T00:31:00+03:00",
+                },
+            },
+            "events": [
+                {
+                    "event_id": "print-1",
+                    "package_id": "package-1",
+                    "type": "printer_submitted",
+                    "at": "2026-03-10T21:30:00+00:00",
+                },
+                {
+                    "event_id": "print-2",
+                    "package_id": "package-1",
+                    "type": "manual_print_submitted",
+                    "at": "2026-03-10T21:35:00+00:00",
+                },
+                {
+                    "event_id": "failure-1",
+                    "package_id": "package-2",
+                    "type": "print_failed",
+                    "at": "2026-03-10T21:40:00+00:00",
+                },
+            ],
+        }
+        with open(self.state_file, "w", encoding="utf-8") as file:
+            json.dump(state, file)
+
+        stats = self.engine.get_summary()
+
+        self.assertEqual(stats.by_day["2026-03-11"]["printed"], 1)
+        self.assertEqual(stats.by_day["2026-03-11"]["failed"], 1)
+        self.assertEqual(stats.by_day["2026-03-11"]["total"], 2)
+        self.assertEqual(stats.failed_count, 0)
+
     def test_export_to_csv(self):
         out_csv = os.path.join(self.test_dir, "export.csv")
         count = self.engine.export_history_to_csv(out_csv)

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from core.label_verification import (
     LabelVerificationSession,
@@ -93,6 +94,30 @@ class TestLabelVerificationSession(unittest.TestCase):
             self.assertEqual(saved["duplicate_count"], 7)
             self.assertEqual(saved["expected"][0]["scans"], 8)
             self.assertFalse(Path(session.data_path.with_suffix(".json.tmp")).exists())
+
+    def test_first_scan_marks_the_shared_order_state_verified_once(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            data_dir = Path(temp_dir)
+            with patch(
+                "core.order_state.get_data_path",
+                side_effect=lambda name: data_dir / name,
+            ):
+                session = LabelVerificationSession(
+                    [self.reference],
+                    data_dir,
+                    record_order_state=True,
+                )
+                session.scan("TRACK-0007")
+                session.scan("TRACK-0007")
+
+            state = json.loads(
+                (data_dir / "printed_packages.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(state["packages"]["456"]["status"], "verified")
+            self.assertEqual(
+                [event["type"] for event in state["events"]],
+                ["label_verified"],
+            )
 
     def test_reference_list_deduplicates_same_package_and_requires_an_identifier(self):
         references = build_label_references([self.package, self.package, {}])
