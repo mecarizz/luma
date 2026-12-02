@@ -66,6 +66,45 @@ class TestWatcher(unittest.TestCase):
                 self.assertEqual(result["shipmentPackageId"], 999111)
                 self.assertEqual(result["cargoTrackingNumber"], 7280038706106453)
 
+    def test_printer_readiness_passes_byte_pointer_to_get_printer(self):
+        import ctypes
+        from ctypes import wintypes
+
+        get_printer = unittest.mock.Mock()
+
+        def populate_printer_info(handle, level, buffer, size, required):
+            if buffer is None:
+                ctypes.cast(required, ctypes.POINTER(wintypes.DWORD)).contents.value = (
+                    ctypes.sizeof(wintypes.DWORD)
+                )
+                return 0
+            self.assertIsInstance(buffer, wintypes.LPBYTE)
+            ctypes.cast(buffer, ctypes.POINTER(wintypes.DWORD)).contents.value = 0
+            return 1
+
+        get_printer.side_effect = populate_printer_info
+        open_printer = unittest.mock.Mock(return_value=1)
+        close_printer = unittest.mock.Mock(return_value=1)
+
+        def set_handle(name, handle, defaults):
+            ctypes.cast(
+                handle, ctypes.POINTER(wintypes.HANDLE)
+            ).contents.value = 123
+            return 1
+
+        open_printer.side_effect = set_handle
+        winspool = SimpleNamespace(
+            OpenPrinterW=open_printer,
+            GetPrinterW=get_printer,
+            ClosePrinter=close_printer,
+        )
+        with patch.object(tw.sys, "platform", "win32"):
+            with patch.object(ctypes, "WinDLL", return_value=winspool):
+                ready, reason = tw.printer_ready("Office printer")
+
+        self.assertTrue(ready, reason)
+        self.assertEqual(get_printer.call_count, 2)
+
     def test_persistent_state_atomic_save_and_recovery(self):
         state_file = os.path.join(self.test_dir, "printed_packages.json")
         with patch.object(tw, "STATE_FILE", state_file):

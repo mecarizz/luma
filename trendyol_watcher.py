@@ -287,7 +287,7 @@ def printer_ready(printer) -> tuple[bool, str]:
             if not get_printer(
                 handle,
                 6,
-                buffer,
+                ctypes.cast(buffer, wintypes.LPBYTE),
                 required.value,
                 ctypes.byref(required),
             ):
