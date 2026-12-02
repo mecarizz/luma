@@ -122,9 +122,14 @@ def ensure_local_server_certificate(
     ]
     hostname = socket.gethostname()
     if hostname:
-        san_entries.extend(
-            [x509.DNSName(hostname), x509.DNSName(f"{hostname}.local")]
-        )
+        try:
+            hostname = hostname.rstrip(".").encode("idna").decode("ascii")
+        except UnicodeError:
+            hostname = ""
+        if hostname:
+            san_entries.extend(
+                [x509.DNSName(hostname), x509.DNSName(f"{hostname}.local")]
+            )
     server_name = x509.Name(
         [
             x509.NameAttribute(NameOID.COMMON_NAME, "Luma Label Verification"),
