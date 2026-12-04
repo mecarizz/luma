@@ -11,8 +11,10 @@ from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QDialog,
     QFrame,
@@ -37,6 +39,7 @@ from core.paths import get_data_path
 from core.reporting import ReportingEngine
 from core.seller_models import CARGO_PROVIDERS, SellerProfile
 from ui_components import SearchInput, SectionHeader, StatusBadge
+from ui_theme import apply_widget_theme
 from worker import SellerWorker
 
 
@@ -172,6 +175,7 @@ class OutsourcedOrderNotificationDialog(QDialog):
         btn_layout.addWidget(self.btn_cancel)
 
         layout.addLayout(btn_layout)
+        apply_widget_theme(self)
 
     def _on_save_pdf(self) -> None:
         self.selected_action = self.ACTION_SAVE_PDF
@@ -900,14 +904,11 @@ class OrdersTab(QWidget):
             classification = self._classifier.route_package(package)
             if classification.kind == "normal":
                 fulf_text = "In-House"
-                fulf_color = "#14b8a6"
             elif classification.kind == "outsourced":
                 fulf_text = "Outsourced"
-                fulf_color = "#f59e0b"
                 outsourced_in_batch += 1
             else:
                 fulf_text = "Mixed"
-                fulf_color = "#f97316"
                 outsourced_in_batch += 1
 
             cargo_str = tr(
@@ -951,7 +952,22 @@ class OrdersTab(QWidget):
             fulf_item = QTableWidgetItem(tr(fulf_text, self.language))
             fulf_item.setData(Qt.UserRole, fulf_text)
             fulf_item.setTextAlignment(Qt.AlignCenter)
-            # Tint the fulfillment cell to draw attention
+            app = QApplication.instance()
+            is_light = app is not None and app.property("lumaTheme") == "light"
+            fulfillment_colors = (
+                {
+                    "In-House": "#0d9f89",
+                    "Outsourced": "#b45309",
+                    "Mixed": "#c2410c",
+                }
+                if is_light
+                else {
+                    "In-House": "#2dd4bf",
+                    "Outsourced": "#fbbf24",
+                    "Mixed": "#fb923c",
+                }
+            )
+            fulf_item.setForeground(QColor(fulfillment_colors[fulf_text]))
             self.order_table.setItem(row, 7, fulf_item)
 
         failed_text = ""

@@ -37,6 +37,17 @@ class TestNavigationAndShell(unittest.TestCase):
             self.assertEqual(self.window.tabs.currentIndex(), i)
             self.assertTrue(self.window.nav_buttons[i].isChecked())
 
+    def test_sidebar_click_changes_page_and_keeps_one_active_item(self):
+        self.window.nav_buttons[8].click()
+        self.app.processEvents()
+
+        self.assertEqual(self.window.tabs.currentIndex(), 8)
+        self.assertEqual(self.window.page_heading.text(), "Settings")
+        self.assertEqual(
+            sum(button.isChecked() for button in self.window.nav_buttons),
+            1,
+        )
+
     def test_language_switching_updates_all_nav_buttons(self):
         self.window.set_language("tr")
         self.assertIn("Genel Bakış", self.window.nav_buttons[0].text())

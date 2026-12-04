@@ -5,6 +5,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -90,6 +91,13 @@ class StatusBadge(QLabel):
         "info": "background-color: #0c4a6e; color: #38bdf8; border: 1px solid #0284c7;",
         "neutral": "background-color: #1e293b; color: #94a3b8; border: 1px solid #334155;",
     }
+    LIGHT_VARIANT_STYLES = {
+        "success": "background-color: #d1fae5; color: #065f46; border: 1px solid #a7f3d0;",
+        "warning": "background-color: #ffedd5; color: #9a3412; border: 1px solid #fdba74;",
+        "error": "background-color: #fee2e2; color: #b91c1c; border: 1px solid #fecaca;",
+        "info": "background-color: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd;",
+        "neutral": "background-color: #edf1f6; color: #475569; border: 1px solid #cbd5e1;",
+    }
 
     def __init__(self, text: str = "", variant: str = "neutral", parent: Optional[QWidget] = None):
         super().__init__(text, parent)
@@ -97,7 +105,14 @@ class StatusBadge(QLabel):
         self.set_variant(variant)
 
     def set_variant(self, variant: str) -> None:
-        style = self.VARIANT_STYLES.get(variant, self.VARIANT_STYLES["neutral"])
+        app = QApplication.instance()
+        theme = app.property("lumaTheme") if app is not None else "dark"
+        styles = (
+            self.LIGHT_VARIANT_STYLES
+            if theme == "light"
+            else self.VARIANT_STYLES
+        )
+        style = styles.get(variant, styles["neutral"])
         self.setStyleSheet(
             f"{style} border-radius: 6px; padding: 3px 8px; font-size: 8.5pt; font-weight: 700;"
         )

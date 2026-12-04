@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QDateEdit,
     QFrame,
@@ -326,11 +327,19 @@ class BookkeepingTab(QWidget):
             self.order_table.setRowHidden(row, not matches)
             if matches:
                 matching_rows += 1
+            app = QApplication.instance()
+            highlight_color = (
+                "#ccfbf1"
+                if app is not None and app.property("lumaTheme") == "light"
+                else "#134e4a"
+            )
             for column in range(self.order_table.columnCount()):
                 item = self.order_table.item(row, column)
                 if item is not None:
                     item.setBackground(
-                        QColor("#134e4a") if normalized_query and matches else QColor()
+                        QColor(highlight_color)
+                        if normalized_query and matches
+                        else QColor()
                     )
         if normalized_query:
             self._set_status(

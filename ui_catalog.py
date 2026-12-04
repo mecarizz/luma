@@ -9,8 +9,10 @@ import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -37,6 +39,7 @@ from core.config import get_config
 from core.i18n import ask_yes_no, tr
 from core.paths import get_data_path
 from ui_components import EmptyStateWidget, SearchInput, SectionHeader, StatusBadge
+from ui_theme import apply_widget_theme, themed_stylesheet
 
 
 class ProductEditor(QDialog):
@@ -117,6 +120,7 @@ class ProductEditor(QDialog):
         if product:
             self.barcode.setReadOnly(True)
         self.set_language(language)
+        apply_widget_theme(self)
 
     def set_language(self, language: str) -> None:
         self.language = language
@@ -224,11 +228,11 @@ class CatalogTab(QWidget):
             "QPushButton:hover { background-color: #1f293d; color: #f8fafc; }"
         )
         if self._current_subpage == 0:
-            self.btn_tab_master.setStyleSheet(active_style)
-            self.btn_tab_outsourced.setStyleSheet(inactive_style)
+            self.btn_tab_master.setStyleSheet(themed_stylesheet(active_style))
+            self.btn_tab_outsourced.setStyleSheet(themed_stylesheet(inactive_style))
         else:
-            self.btn_tab_master.setStyleSheet(inactive_style)
-            self.btn_tab_outsourced.setStyleSheet(active_style)
+            self.btn_tab_master.setStyleSheet(themed_stylesheet(inactive_style))
+            self.btn_tab_outsourced.setStyleSheet(themed_stylesheet(active_style))
 
     # -------------------------------------------------------------------------
     # Page 0: Master Catalog
@@ -403,7 +407,11 @@ class CatalogTab(QWidget):
         row_test.addWidget(self.btn_test_barcode)
 
         self.lbl_test_result = QLabel("Enter a barcode above to test fulfillment routing.")
-        self.lbl_test_result.setStyleSheet("color: #94a3b8; font-size: 8.5pt; font-style: italic;")
+        self.lbl_test_result.setStyleSheet(
+            themed_stylesheet(
+                "color: #94a3b8; font-size: 8.5pt; font-style: italic;"
+            )
+        )
 
         layout_test.addWidget(lbl_test_title)
         layout_test.addWidget(self.lbl_test_sub)
@@ -602,10 +610,8 @@ class CatalogTab(QWidget):
             if is_out:
                 outsourced_total += 1
                 fulf_text = f"Outsourced ({rule})" if rule != product.barcode else "Outsourced"
-                fulf_color = "#f59e0b"
             else:
                 fulf_text = "In-House"
-                fulf_color = "#14b8a6"
 
             values = (
                 product.barcode,
@@ -623,7 +629,14 @@ class CatalogTab(QWidget):
                 if col_idx == 0:
                     cell.setData(Qt.UserRole, product.barcode)
                 elif col_idx == 7:
-                    cell.setForeground(Qt.GlobalColor.white if is_out else Qt.GlobalColor.lightGray)
+                    app = QApplication.instance()
+                    is_light = app is not None and app.property("lumaTheme") == "light"
+                    fulfillment_color = (
+                        "#b45309" if is_out else "#0d9f89"
+                    ) if is_light else (
+                        "#fbbf24" if is_out else "#2dd4bf"
+                    )
+                    cell.setForeground(QColor(fulfillment_color))
                     cell.setTextAlignment(Qt.AlignCenter)
                     cell.setData(Qt.UserRole, "outsourced" if is_out else "in_house")
                     cell.setToolTip(
@@ -844,14 +857,16 @@ class CatalogTab(QWidget):
             self.rules_table.setItem(row_idx, 2, QTableWidgetItem(f"{matches} " + tr("Products", self.language)))
 
             status_item = QTableWidgetItem(tr(status, self.language))
+            app = QApplication.instance()
+            is_light = app is not None and app.property("lumaTheme") == "light"
             if "Redundant" in status:
-                status_item.setForeground(Qt.GlobalColor.yellow)
+                status_item.setForeground(QColor("#b45309" if is_light else "#fbbf24"))
             else:
-                status_item.setForeground(Qt.GlobalColor.green)
+                status_item.setForeground(QColor("#059669" if is_light else "#34d399"))
             self.rules_table.setItem(row_idx, 3, status_item)
 
             action_item = QTableWidgetItem("Double-click to remove")
-            action_item.setForeground(Qt.GlobalColor.lightGray)
+            action_item.setForeground(QColor("#64748b" if is_light else "#94a3b8"))
             self.rules_table.setItem(row_idx, 4, action_item)
 
         self.lbl_rules_summary.setText(
@@ -910,7 +925,11 @@ class CatalogTab(QWidget):
         test_bc = self.input_test_barcode.text().strip()
         if not test_bc:
             self.lbl_test_result.setText("Enter a barcode above to test fulfillment routing.")
-            self.lbl_test_result.setStyleSheet("color: #94a3b8; font-size: 8.5pt; font-style: italic;")
+            self.lbl_test_result.setStyleSheet(
+                themed_stylesheet(
+                    "color: #94a3b8; font-size: 8.5pt; font-style: italic;"
+                )
+            )
             return
 
         is_out, rule = self.classifier.is_outsourced_barcode(test_bc)
@@ -918,12 +937,20 @@ class CatalogTab(QWidget):
             self.lbl_test_result.setText(
                 f"✓ {tr('Matches rule', self.language)} '{rule}' → {tr('OUTSOURCED to external supplier (Skip local printing)', self.language)}"
             )
-            self.lbl_test_result.setStyleSheet("color: #f59e0b; font-weight: 700; font-size: 9pt;")
+            self.lbl_test_result.setStyleSheet(
+                themed_stylesheet(
+                    "color: #f59e0b; font-weight: 700; font-size: 9pt;"
+                )
+            )
         else:
             self.lbl_test_result.setText(
                 f"ℹ {tr('No match', self.language)} → {tr('IN-HOUSE (Thermal printed locally)', self.language)}"
             )
-            self.lbl_test_result.setStyleSheet("color: #14b8a6; font-weight: 700; font-size: 9pt;")
+            self.lbl_test_result.setStyleSheet(
+                themed_stylesheet(
+                    "color: #14b8a6; font-weight: 700; font-size: 9pt;"
+                )
+            )
 
     def validate_rules(self) -> None:
         report = self.classifier.load(force=True)

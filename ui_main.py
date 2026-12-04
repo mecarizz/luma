@@ -43,7 +43,7 @@ from ui_reports import ReportsTab
 from ui_sellers import SellersTab
 from ui_settings import SettingsTab
 from ui_stock import StockTab
-from ui_theme import DARK_STYLESHEET, apply_dark_palette
+from ui_theme import apply_theme
 
 
 class _ReleaseCheckWorker(QThread):
@@ -93,9 +93,11 @@ class LumaMainWindow(QMainWindow):
         self.settings = QSettings("Luma", "Luma")
         saved_language = self.settings.value("language", "en")
         self.language = saved_language if saved_language in ("en", "tr") else "en"
+        self.theme = self.settings.value("theme", "dark")
+        if self.theme not in ("dark", "light"):
+            self.theme = "dark"
         self.resize(1440, 900)
         self.setMinimumSize(1080, 720)
-        self.setStyleSheet(DARK_STYLESHEET)
 
         root = QWidget()
         root.setObjectName("appRoot")
@@ -158,11 +160,14 @@ class LumaMainWindow(QMainWindow):
         self.nav_buttons = []
         for icon, title, page in self._pages:
             self.tabs.addTab(page, title)
-            button = QPushButton(f"{icon}   {title}")
+            button = QPushButton(title)
             button.setObjectName("navButton")
             button.setCheckable(True)
             button.setCursor(Qt.PointingHandCursor)
-            button.clicked.connect(partial(self.navigate, len(self.nav_buttons)))
+            page_index = len(self.nav_buttons)
+            button.clicked.connect(
+                lambda _checked=False, index=page_index: self.navigate(index)
+            )
             side.addWidget(button)
             self.nav_buttons.append(button)
 
@@ -256,6 +261,7 @@ class LumaMainWindow(QMainWindow):
         # Wire dashboard navigation requests
         self.tab_dashboard.navigate_requested.connect(self.navigate)
         self.tab_settings.language_changed.connect(self.set_language)
+        self.tab_settings.theme_changed.connect(self.set_theme)
         self.tab_settings.check_updates_requested.connect(self.check_for_updates)
         self.tab_settings.auto_update_checks_changed.connect(
             self._configure_update_schedule
@@ -299,6 +305,7 @@ class LumaMainWindow(QMainWindow):
 
         auto_check = self.settings.value("auto_check_updates", True, type=bool)
         self._configure_update_schedule(auto_check)
+        self.set_theme(self.theme)
         if auto_check and is_frozen():
             QTimer.singleShot(1500, self.check_for_updates_on_startup)
 
@@ -371,12 +378,26 @@ class LumaMainWindow(QMainWindow):
         self.health_title.setText(
             tr("SYSTEM READY" if active else "SYSTEM UNAVAILABLE", self.language)
         )
-        self.health_title.setStyleSheet("color: #34d399;" if active else "color: #fbbf24;")
+        if self.theme == "light":
+            color = "#059669" if active else "#b45309"
+        else:
+            color = "#34d399" if active else "#fbbf24"
+        self.health_title.setStyleSheet(f"color: {color};")
         self.status_pill_badge.set_variant("success" if active else "warning")
         self.status_pill_badge.setText(tr("ACTIVE" if active else "OFFLINE", self.language))
         self.monitoring_label.setText(
             tr("Monitoring active" if active else "Monitoring unavailable", self.language)
         )
+
+    def set_theme(self, theme: str) -> None:
+        if theme not in ("dark", "light"):
+            theme = "dark"
+        self.theme = theme
+        self.settings.setValue("theme", theme)
+        apply_theme(QApplication.instance(), theme, self)
+        self.set_monitoring_state(self.controller is not None)
+        if hasattr(self, "tab_logs"):
+            self.tab_logs.set_theme(theme)
 
     def check_for_updates_on_startup(self) -> None:
         """Check quietly for updates after the packaged application has opened."""
@@ -661,9 +682,9 @@ class LumaMainWindow(QMainWindow):
         self.settings.setValue("language", language)
         self.setWindowTitle(tr("Luma Multi-Seller Manager", language))
 
-        for index, (icon, title, _page) in enumerate(self._pages):
+        for index, (_icon, title, _page) in enumerate(self._pages):
             self.tabs.setTabText(index, tr(title, language))
-            self.nav_buttons[index].setText(f"{icon}   {tr(title, language)}")
+            self.nav_buttons[index].setText(tr(title, language))
 
         curr_title = self._pages[self.tabs.currentIndex()][1]
         self.page_heading.setText(tr(curr_title, language))
@@ -760,10 +781,11 @@ class LumaMainWindow(QMainWindow):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    apply_dark_palette(app)
     language = QSettings("Luma", "Luma").value("language", "en")
     if language not in ("en", "tr"):
         language = "en"
+    theme = QSettings("Luma", "Luma").value("theme", "dark")
+    apply_theme(app, theme)
     try:
         instance_lock = _try_acquire_instance_lock(
             get_data_path("luma.instance.lock")

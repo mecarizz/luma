@@ -37,6 +37,7 @@ class SettingsTab(QWidget):
     """Organized application settings for appearance, thermal layout, data, and updates."""
 
     language_changed = Signal(str)
+    theme_changed = Signal(str)
     check_updates_requested = Signal()
     auto_update_checks_changed = Signal(bool)
     update_interval_changed = Signal(int)
@@ -46,6 +47,9 @@ class SettingsTab(QWidget):
         self.settings = QSettings("Luma", "Luma")
         saved_lang = self.settings.value("language", "en")
         self.language = saved_lang if saved_lang in ("en", "tr") else "en"
+        self.theme = self.settings.value("theme", "dark")
+        if self.theme not in ("dark", "light"):
+            self.theme = "dark"
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -78,6 +82,20 @@ class SettingsTab(QWidget):
         self.lbl_sec_general = QLabel("General & Localization")
         self.lbl_sec_general.setObjectName("sectionTitle")
         cg_layout.addWidget(self.lbl_sec_general)
+
+        theme_row = QHBoxLayout()
+        self.lbl_theme = QLabel("Appearance:")
+        self.lbl_theme.setStyleSheet("font-weight: 600; color: #cbd5e1;")
+        self.combo_theme = QComboBox()
+        self.combo_theme.addItem("Dark", "dark")
+        self.combo_theme.addItem("Light", "light")
+        self.combo_theme.setCurrentIndex(
+            max(0, self.combo_theme.findData(self.theme))
+        )
+        self.combo_theme.currentIndexChanged.connect(self._on_theme_changed)
+        theme_row.addWidget(self.lbl_theme)
+        theme_row.addWidget(self.combo_theme, 1)
+        cg_layout.addLayout(theme_row)
 
         lang_row = QHBoxLayout()
         self.lbl_language = QLabel("Application Language:")
@@ -259,6 +277,9 @@ class SettingsTab(QWidget):
         self.language = language
         self.header.set_language(language)
         self.lbl_sec_general.setText(tr("General & Localization", language))
+        self.lbl_theme.setText(tr("Appearance:", language))
+        self.combo_theme.setItemText(0, tr("Dark", language))
+        self.combo_theme.setItemText(1, tr("Light", language))
         self.lbl_language.setText(tr("Application Language:", language))
         self.check_auto_update_startup.setText(
             tr("Check for software updates automatically while Luma is running", language)
@@ -285,6 +306,13 @@ class SettingsTab(QWidget):
         self.lbl_about_desc.setText(
             tr("High-reliability multi-seller management, automated cargo provider switching, and direct thermal label printing for Trendyol e-commerce sellers.", language)
         )
+
+    def _on_theme_changed(self, _index: int) -> None:
+        theme = self.combo_theme.currentData()
+        if theme in ("dark", "light") and theme != self.theme:
+            self.theme = theme
+            self.settings.setValue("theme", theme)
+            self.theme_changed.emit(theme)
 
     def _on_auto_update_checks_changed(self, enabled: bool) -> None:
         self.settings.setValue("auto_check_updates", enabled)

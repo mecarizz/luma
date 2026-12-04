@@ -1,7 +1,10 @@
 """Shared visual theme and design system tokens for the Luma desktop application."""
 from __future__ import annotations
 
+import re
+
 from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication, QWidget
 
 # Color Palette Tokens
 BG_BASE = "#0b0f19"         # Deep obsidian background
@@ -480,7 +483,6 @@ QCheckBox::indicator:hover {
 QCheckBox::indicator:checked {
     background-color: #0d9488;
     border-color: #14b8a6;
-    image: none;
 }
 
 /* Scrollbars */
@@ -596,3 +598,172 @@ QLabel#emptyStateText {
     font-size: 9.5pt;
 }
 """
+
+LIGHT_COLOR_MAP = {
+    "#0284c7": "#1d4ed8",
+    "#059669": "#a7f3d0",
+    "#064e3b": "#d1fae5",
+    "#0b0f19": "#f5f7fa",
+    "#0b1120": "#ffffff",
+    "#0c121d": "#f8fafc",
+    "#0c4a6e": "#dbeafe",
+    "#0d9488": "#0d9f89",
+    "#0e3538": "#d1fae5",
+    "#0f172a": "#ffffff",
+    "#0f766e": "#0f766e",
+    "#10b981": "#059669",
+    "#111827": "#ffffff",
+    "#111c2e": "#f8fafc",
+    "#121a28": "#ffffff",
+    "#134e4a": "#ccfbf1",
+    "#14b8a6": "#0d9f89",
+    "#162032": "#edf1f6",
+    "#162234": "#f1f5f9",
+    "#182234": "#f1f5f9",
+    "#1a2217": "#f7fee7",
+    "#1e293b": "#e2e8f0",
+    "#1e2b3e": "#e2e8f0",
+    "#1e2c42": "#edf1f6",
+    "#1f293d": "#f1f5f9",
+    "#273752": "#e2e8f0",
+    "#2a3b54": "#cbd5e1",
+    "#2dd4bf": "#0d9f89",
+    "#334155": "#cbd5e1",
+    "#34d399": "#059669",
+    "#365314": "#d9f99d",
+    "#38bdf8": "#2563eb",
+    "#3b4e6b": "#94a3b8",
+    "#451a1a": "#fee2e2",
+    "#4d7c0f": "#4d7c0f",
+    "#5eead4": "#065f46",
+    "#64748b": "#64748b",
+    "#65a30d": "#4d7c0f",
+    "#78350f": "#ffedd5",
+    "#7f1d1d": "#fee2e2",
+    "#92400e": "#b45309",
+    "#93c5fd": "#2563eb",
+    "#94a3b8": "#64748b",
+    "#991b1b": "#b91c1c",
+    "#a3e635": "#4d7c0f",
+    "#cbd5e1": "#334155",
+    "#d97706": "#b45309",
+    "#dc2626": "#dc2626",
+    "#e2e8f0": "#334155",
+    "#eab308": "#a16207",
+    "#ef4444": "#dc2626",
+    "#f59e0b": "#b45309",
+    "#f87171": "#dc2626",
+    "#f8fafc": "#172033",
+    "#f97316": "#c2410c",
+    "#facc15": "#a16207",
+    "#fbbf24": "#b45309",
+    "#fca5a5": "#b91c1c",
+    "#fee2e2": "#7f1d1d",
+    "#fef3c7": "#78350f",
+}
+
+
+def _recolor_stylesheet(stylesheet: str, theme: str) -> str:
+    color_map = LIGHT_COLOR_MAP if theme == "light" else {}
+    return re.sub(
+        r"#[0-9a-fA-F]{6}",
+        lambda match: color_map.get(match.group(0).lower(), match.group(0)),
+        stylesheet,
+    )
+
+
+def themed_stylesheet(stylesheet: str, theme: str | None = None) -> str:
+    if theme is None:
+        application = QApplication.instance()
+        theme = application.property("lumaTheme") if application is not None else "dark"
+    return _recolor_stylesheet(stylesheet, theme)
+
+
+LIGHT_STYLESHEET = _recolor_stylesheet(DARK_STYLESHEET, "light")
+
+
+def apply_theme(
+    application: QApplication,
+    theme: str,
+    root: QWidget | None = None,
+) -> None:
+    """Apply a persisted application theme and recolor page-level overrides."""
+    theme = theme if theme in ("dark", "light") else "dark"
+    application.setProperty("lumaTheme", theme)
+
+    palette = QPalette()
+    if theme == "light":
+        colors = {
+            QPalette.ColorRole.Window: "#f5f7fa",
+            QPalette.ColorRole.WindowText: "#172033",
+            QPalette.ColorRole.Base: "#ffffff",
+            QPalette.ColorRole.AlternateBase: "#edf1f6",
+            QPalette.ColorRole.ToolTipBase: "#ffffff",
+            QPalette.ColorRole.ToolTipText: "#172033",
+            QPalette.ColorRole.Text: "#172033",
+            QPalette.ColorRole.Button: "#edf1f6",
+            QPalette.ColorRole.ButtonText: "#172033",
+            QPalette.ColorRole.BrightText: "#ffffff",
+            QPalette.ColorRole.Highlight: "#0d9f89",
+            QPalette.ColorRole.HighlightedText: "#ffffff",
+            QPalette.ColorRole.PlaceholderText: "#64748b",
+        }
+    else:
+        colors = {
+            QPalette.ColorRole.Window: BG_BASE,
+            QPalette.ColorRole.WindowText: TEXT_PRIMARY,
+            QPalette.ColorRole.Base: BG_INPUT,
+            QPalette.ColorRole.AlternateBase: BG_PANEL,
+            QPalette.ColorRole.ToolTipBase: BG_ELEVATED,
+            QPalette.ColorRole.ToolTipText: TEXT_PRIMARY,
+            QPalette.ColorRole.Text: TEXT_PRIMARY,
+            QPalette.ColorRole.Button: BG_PANEL,
+            QPalette.ColorRole.ButtonText: TEXT_PRIMARY,
+            QPalette.ColorRole.BrightText: "#ffffff",
+            QPalette.ColorRole.Highlight: ACCENT_TEAL_ACTIVE,
+            QPalette.ColorRole.HighlightedText: "#ffffff",
+            QPalette.ColorRole.PlaceholderText: TEXT_SECONDARY,
+        }
+    for group in (
+        QPalette.ColorGroup.Active,
+        QPalette.ColorGroup.Inactive,
+        QPalette.ColorGroup.Disabled,
+    ):
+        for role, color in colors.items():
+            palette.setColor(group, role, QColor(color))
+    for role in (
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.Text,
+        QPalette.ColorRole.ButtonText,
+    ):
+        palette.setColor(
+            QPalette.ColorGroup.Disabled,
+            role,
+            QColor("#94a3b8" if theme == "light" else TEXT_MUTED),
+        )
+    application.setPalette(palette)
+    application.setStyleSheet(
+        LIGHT_STYLESHEET if theme == "light" else DARK_STYLESHEET
+    )
+
+    if root is None:
+        return
+    for widget in (root, *root.findChildren(QWidget)):
+        current_stylesheet = widget.styleSheet()
+        original_stylesheet = widget.property("lumaBaseStylesheet")
+        applied_stylesheet = widget.property("lumaAppliedStylesheet")
+        if current_stylesheet != applied_stylesheet:
+            original_stylesheet = current_stylesheet
+            widget.setProperty("lumaBaseStylesheet", original_stylesheet)
+        if original_stylesheet:
+            resolved_stylesheet = _recolor_stylesheet(original_stylesheet, theme)
+            widget.setStyleSheet(resolved_stylesheet)
+            widget.setProperty("lumaAppliedStylesheet", resolved_stylesheet)
+
+
+def apply_widget_theme(widget: QWidget) -> None:
+    """Apply the current application theme to a dialog created after startup."""
+    application = QApplication.instance()
+    if application is not None:
+        theme = application.property("lumaTheme") or "dark"
+        apply_theme(application, theme, widget)

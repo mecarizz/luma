@@ -29,6 +29,7 @@ from core.paths import get_data_path
 from core.reporting import ReportingEngine
 from core.seller_manager import SellerManager
 from ui_components import EmptyStateWidget, MetricCard, SearchInput, SectionHeader, StatusBadge
+from ui_theme import apply_widget_theme
 
 
 class OutsourcedOrdersDialog(QDialog):
@@ -117,6 +118,7 @@ class OutsourcedOrdersDialog(QDialog):
         self._all_orders: List[Dict[str, Any]] = []
         self.set_language(language)
         self.refresh()
+        apply_widget_theme(self)
 
     def set_language(self, language: str) -> None:
         self.language = language

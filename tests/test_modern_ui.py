@@ -3,13 +3,14 @@ import os
 import shutil
 import tempfile
 import unittest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from ui_components import EmptyStateWidget, MetricCard, SearchInput, SectionHeader, StatusBadge
 from ui_dashboard import DashboardTab
 from ui_logs import LogsTab
 from ui_reports import ReportsTab
 from ui_settings import SettingsTab
+from ui_theme import apply_theme
 
 
 class TestModernUI(unittest.TestCase):
@@ -43,6 +44,15 @@ class TestModernUI(unittest.TestCase):
 
         badge.set_variant("warning")
         self.assertIn("#78350f", badge.styleSheet())
+
+    def test_status_badge_uses_light_semantic_colors(self):
+        apply_theme(self.app, "light")
+        badge = StatusBadge("ACTIVE", "success")
+
+        self.assertIn("#d1fae5", badge.styleSheet())
+        self.assertIn("#065f46", badge.styleSheet())
+
+        apply_theme(self.app, "dark")
 
     def test_empty_state_widget(self):
         called = []
@@ -90,6 +100,21 @@ class TestModernUI(unittest.TestCase):
 
         tab.set_language("tr")
         self.assertEqual(tab.lbl_sec_general.text(), "Genel ve Dil")
+
+    def test_theme_switch_recolors_page_overrides_and_restores_dark_styles(self):
+        root = QWidget()
+        child = QWidget(root)
+        dark_stylesheet = "QWidget { background-color: #111827; color: #f8fafc; }"
+        child.setStyleSheet(dark_stylesheet)
+
+        apply_theme(self.app, "light", root)
+        self.assertIn("#ffffff", child.styleSheet())
+        self.assertIn("#172033", child.styleSheet())
+        self.assertIn("#f5f7fa", self.app.styleSheet())
+
+        apply_theme(self.app, "dark", root)
+        self.assertEqual(child.styleSheet(), dark_stylesheet)
+        self.assertIn("#0b0f19", self.app.styleSheet())
 
 
 if __name__ == "__main__":

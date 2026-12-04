@@ -25,6 +25,7 @@ from core.i18n import tr
 from core.logger import get_logger
 from core.paths import get_data_path
 from core.seller_models import SellerProfile
+from ui_theme import themed_stylesheet
 from core.trendyol_inventory import (
     MAX_UPDATE_ITEMS,
     MAX_SELLABLE_QUANTITY,
@@ -460,13 +461,15 @@ class StockTab(QWidget):
             quantity_input.setMaximumWidth(132)
             quantity_input.setAlignment(Qt.AlignCenter)
             quantity_input.setStyleSheet(
-                "QSpinBox { background-color: #0f172a; color: #f8fafc; "
-                "border: 1px solid #2a3b54; border-radius: 6px; padding: 2px 6px; "
-                "selection-background-color: #0d9488; selection-color: #ffffff; }"
-                "QSpinBox:focus { border: 2px solid #2dd4bf; "
-                "background-color: #111c2e; color: #ffffff; }"
-                "QSpinBox:disabled { color: #64748b; background-color: #0b1120; "
-                "border-color: #1e293b; }"
+                themed_stylesheet(
+                    "QSpinBox { background-color: #0f172a; color: #f8fafc; "
+                    "border: 1px solid #2a3b54; border-radius: 6px; padding: 2px 6px; "
+                    "selection-background-color: #0d9488; selection-color: #ffffff; }"
+                    "QSpinBox:focus { border: 2px solid #2dd4bf; "
+                    "background-color: #111c2e; color: #ffffff; }"
+                    "QSpinBox:disabled { color: #64748b; background-color: #0b1120; "
+                    "border-color: #1e293b; }"
+                )
             )
             if product.quantity is None or not 0 <= product.quantity <= MAX_SELLABLE_QUANTITY:
                 quantity_input.setValue(0)

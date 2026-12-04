@@ -34,6 +34,7 @@ class LogsTab(QWidget):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.language = "en"
+        self.theme = "dark"
         self._all_records: list[str] = []
         self._log_file_path = str(get_data_path("watcher.log"))
 
@@ -137,6 +138,13 @@ class LogsTab(QWidget):
         self.level_combo.setCurrentIndex(max(0, idx))
         self.level_combo.blockSignals(False)
 
+    def set_theme(self, theme: str) -> None:
+        self.theme = theme if theme in ("dark", "light") else "dark"
+        self.log_viewer.clear()
+        for line in self._all_records:
+            if self._matches_filter(line):
+                self._render_log_line(line)
+
     def append_log(self, html_message: str) -> None:
         """Append a plain-text or HTML message emitted by worker threads."""
         text = str(html_message).strip()
@@ -158,16 +166,32 @@ class LogsTab(QWidget):
 
         fmt = QTextCharFormat()
         lower = line.lower()
-        if "error" in lower or "critical" in lower or "failed" in lower or "traceback" in lower:
-            fmt.setForeground(QColor("#f87171"))  # Red
-        elif "warning" in lower or "skipped" in lower:
-            fmt.setForeground(QColor("#fbbf24"))  # Amber
-        elif "started" in lower or "completed" in lower or "printed" in lower or "success" in lower:
-            fmt.setForeground(QColor("#34d399"))  # Green
-        elif re.match(r"^\[\d{4}-\d{2}-\d{2}", line):
-            fmt.setForeground(QColor("#93c5fd"))  # Soft Blue
+        if self.theme == "light":
+            colors = {
+                "error": "#dc2626",
+                "warning": "#b45309",
+                "success": "#059669",
+                "timestamp": "#2563eb",
+                "default": "#334155",
+            }
         else:
-            fmt.setForeground(QColor("#cbd5e1"))  # Slate default
+            colors = {
+                "error": "#f87171",
+                "warning": "#fbbf24",
+                "success": "#34d399",
+                "timestamp": "#93c5fd",
+                "default": "#cbd5e1",
+            }
+        if "error" in lower or "critical" in lower or "failed" in lower or "traceback" in lower:
+            fmt.setForeground(QColor(colors["error"]))
+        elif "warning" in lower or "skipped" in lower:
+            fmt.setForeground(QColor(colors["warning"]))
+        elif "started" in lower or "completed" in lower or "printed" in lower or "success" in lower:
+            fmt.setForeground(QColor(colors["success"]))
+        elif re.match(r"^\[\d{4}-\d{2}-\d{2}", line):
+            fmt.setForeground(QColor(colors["timestamp"]))
+        else:
+            fmt.setForeground(QColor(colors["default"]))
 
         cursor.insertText(line + "\n", fmt)
         if self.check_autoscroll.isChecked():
